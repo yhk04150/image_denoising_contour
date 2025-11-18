@@ -5,3 +5,14 @@ pretrained_model
 *.pyc
 *.db
 *.log
+results_ft
+results_eval_unet_adapter
+eval_improvedunet_test
+eval_improvedunet_test_704_re
+eval_improvedunet_test_704_re_noise
+resized_images
+resize_images2
+logs
+dataset
+
+

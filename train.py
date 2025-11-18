@@ -22,7 +22,7 @@ from util import L1FFT
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--noisetype", type=str, default="gauss25")
-parser.add_argument('--data_dir', type=str, default='data')
+parser.add_argument('--data_dir', type=str, default='./dataset/m1')
 parser.add_argument('--save_model_path', type=str, default='./results')
 parser.add_argument('--log_name', type=str, default='unet_gauss25_b4e100r02')
 parser.add_argument('--gpu_devices', default='0', type=str)
@@ -191,6 +191,7 @@ def generate_subimages(img, mask):
 
 
 def validation_denoise(dataset_dir):
+
     clean = glob.glob(os.path.join(dataset_dir, 'clean', "*"))
     noise = glob.glob(os.path.join(dataset_dir, 'noise', "*"))
     clean.sort()
@@ -209,6 +210,8 @@ class DenoiseDataset(Dataset):
     def __init__(self, data_dir):
         super(DenoiseDataset, self).__init__()
         self.data_dir = data_dir
+
+
         self.clean = glob.glob(os.path.join(self.data_dir, 'clean', "*"))
         self.noise = glob.glob(os.path.join(self.data_dir, 'noise', "*"))
         self.clean.sort()
