@@ -13,7 +13,5 @@ eval_improvedunet_test_704_re_noise
 resized_images
 resize_images2
 logs
-dataset
-*.pyc
 *.txt
 dataset
