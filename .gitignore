@@ -14,5 +14,6 @@ resized_images
 resize_images2
 logs
 dataset
-
-
+*.pyc
+*.txt
+dataset
