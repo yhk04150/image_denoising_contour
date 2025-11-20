@@ -70,8 +70,6 @@ def parse_args():
     parser.add_argument('--loss_type', type=str, default='l1',
                         choices=['l1', 'l2', 'smooth_l1', 'charbonnier'],
                         help='Main reconstruction loss')
-    parser.add_argument('--lambda_perceptual', type=float, default=0.0,
-                        help='Weight for perceptual loss (not used now)')
     parser.add_argument('--lambda_ssim', type=float, default=0.05,
                         help='Weight for SSIM loss. Small value helps structure/contours.')
 
@@ -99,9 +97,18 @@ def parse_args():
     parser.add_argument('--num_save_images', type=int, default=5,
                         help='How many validation images to save per validation run')
 
-    # Layer 선택 (all / L / U) - 대소문자 상관 X
+    # Layer 선택 (all / L / U)
     parser.add_argument('--layer', type=str, default='all',
                         help="Layer filter: all / L / U (case-insensitive).")
+    
+    # ==================== 개선된 Adapter 옵션 ====================
+    parser.add_argument('--adapter_type', type=str, default='attention',
+                        choices=['basic', 'improved', 'multiscale', 'attention', 'hierarchical', 'dynamic'],
+                        help='Adapter architecture type')
+    parser.add_argument('--lambda_consistency', type=float, default=0.2,
+                        help='Weight for consistency loss (base_out preservation)')
+    parser.add_argument('--use_consistency_loss', action='store_true',
+                        help='Enable consistency loss for better base model preservation')
 
     args, _ = parser.parse_known_args()
 
@@ -219,6 +226,27 @@ class SSIMLoss(nn.Module):
             return ssim_map.mean(1).mean(1).mean(1)
 
 
+# ==================== 추가: ConsistencyLoss ====================
+class ConsistencyLoss(nn.Module):
+    """
+    Self-consistency loss: base_out과 final output 간의 일관성 유지
+    - base model이 잘한 부분은 그대로 보존
+    - base model이 못한 부분만 수정
+    """
+    def __init__(self, weight=0.2):
+        super().__init__()
+        self.weight = weight
+    
+    def forward(self, final_out, base_out, target):
+        # base_out이 target에 가까우면 final_out도 base_out과 유사해야 함
+        base_error = F.l1_loss(base_out, target, reduction='none')
+        consistency_weight = torch.exp(-base_error)  # base가 좋은 곳은 weight 높게
+        
+        consistency_loss = (consistency_weight * F.l1_loss(final_out, base_out, reduction='none')).mean()
+        
+        return self.weight * consistency_loss
+
+
 class DenoisePatchDataset(Dataset):
     """Dataset WITHOUT augmentation (only random patch cropping), enforced 1-channel
        + layer 옵션(L/U/all)으로 파일 필터링 (파일명에 'L' 또는 'U' 포함 여부)
@@ -242,14 +270,13 @@ class DenoisePatchDataset(Dataset):
         clean_paths = sorted(glob.glob(os.path.join(self.clean_data_dir, '*')))
         noise_paths = sorted(glob.glob(os.path.join(self.noise_data_dir, '*')))
 
-        # 2) layer 필터링: 파일 이름에 문자 'L' 또는 'U' 가 포함되면 선택
+        # 2) layer 필터링
         if self.layer in ['L', 'U']:
             def _filter_by_layer(paths, layer_tag):
-                print(self.layer)
                 filtered = []
                 for p in paths:
                     name = os.path.basename(p)
-                    if layer_tag in name:   # ← 여기서 단순히 'L' / 'U' 포함 여부
+                    if layer_tag in name:
                         filtered.append(p)
                 return filtered
 
@@ -290,8 +317,8 @@ class DenoisePatchDataset(Dataset):
         im_clean = im_clean.convert('L')
         im_noise = im_noise.convert('L')
 
-        clean_img = np.array(im_clean, dtype=np.float32)   # [H, W]
-        noise_img = np.array(im_noise, dtype=np.float32)   # [H, W]
+        clean_img = np.array(im_clean, dtype=np.float32)
+        noise_img = np.array(im_noise, dtype=np.float32)
         return clean_img, noise_img
 
     def __getitem__(self, index: int):
@@ -307,8 +334,8 @@ class DenoisePatchDataset(Dataset):
         clean_patch = clean_img[top:top + ps, left:left + ps]
         noise_patch = noise_img[top:top + ps, left:left + ps]
 
-        clean_tensor = self.to_tensor(clean_patch) / 255.0  # [1,H,W]
-        noise_tensor = self.to_tensor(noise_patch) / 255.0  # [1,H,W]
+        clean_tensor = self.to_tensor(clean_patch) / 255.0
+        noise_tensor = self.to_tensor(noise_patch) / 255.0
 
         return clean_tensor, noise_tensor
 
@@ -342,17 +369,15 @@ def validation_denoise(clean_dataset_dir: str, noise_data_dir: str, layer: str =
     (옵션) layer 문자('L' 또는 'U')가 파일 이름에 포함된 것만 필터링한 뒤
     clean/noise 이미지 배열과 경로 리스트를 리턴.
     """
-    # 1) 경로 모으기
     clean_paths = sorted(glob.glob(os.path.join(clean_dataset_dir, '*')))
     noise_paths = sorted(glob.glob(os.path.join(noise_data_dir, '*')))
 
-    # 2) layer 필터링: 파일 이름에 문자 'L' 또는 'U' 가 포함되면 선택
     if layer in ['L', 'U']:
         def _filter_by_layer(paths, layer_tag):
             filtered = []
             for p in paths:
                 name = os.path.basename(p)
-                if layer_tag in name:   # ← 단순히 'L' / 'U' 포함 여부
+                if layer_tag in name:
                     filtered.append(p)
             return filtered
 
@@ -367,10 +392,8 @@ def validation_denoise(clean_dataset_dir: str, noise_data_dir: str, layer: str =
             print(f"[validation] Using only layer '{layer}' images: "
                   f"{len(clean_paths)} clean / {len(noise_paths)} noise")
 
-    assert len(clean_paths) == len(noise_paths) and len(clean_paths) > 0, \
-        "clean/noise image counts must match and > 0"
+    assert len(clean_paths) == len(noise_paths) and len(clean_paths) > 0
 
-    # 3) 실제 이미지 로드
     images_clean, images_noise = [], []
     for fn1, fn2 in zip(clean_paths, noise_paths):
         im1, im2 = Image.open(fn1), Image.open(fn2)
@@ -448,7 +471,6 @@ def main():
     opt = parse_args()
     os.environ['CUDA_VISIBLE_DEVICES'] = opt.gpu_devices
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    _ = datetime.datetime.now().strftime('%Y-%m-%d-%H-%M')
 
     # Save config
     save_dir = os.path.join(opt.save_model_path, opt.log_name)
@@ -480,13 +502,25 @@ def main():
     load_base_weights(base_model, opt.pretrained_ckpt)
     base_model.to(device)
 
+    # ==================== 개선: adapter_type 인자 추가 ====================
     model = DenoiserWithAdapter(
-        base_model=base_model, in_channels=opt.n_channel,
-        hidden_channels=opt.adapter_hidden, freeze_base=True, use_no_grad_for_base=True
+        base_model=base_model,
+        in_channels=opt.n_channel,
+        hidden_channels=opt.adapter_hidden,
+        freeze_base=True,
+        use_no_grad_for_base=True,
+        adapter_type=opt.adapter_type  # ← 추가!
     )
+    
     if opt.parallel:
         model = nn.DataParallel(model)
     model = model.to(device)
+
+    # Print model info
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f'Total parameters: {total_params:,}')
+    print(f'Trainable parameters (adapter only): {trainable_params:,}')
 
     # Optimizer & Scheduler
     optimizer = torch.optim.Adam(
@@ -499,9 +533,10 @@ def main():
     elif opt.scheduler == 'plateau':
         scheduler = ReduceLROnPlateau(optimizer, mode='min', patience=5, factor=0.5)
 
-    # Loss functions
+    # ==================== 개선: Loss functions 추가 ====================
     recon_criterion = get_loss_function(opt.loss_type)
     ssim_criterion = SSIMLoss() if opt.lambda_ssim > 0 else None
+    consistency_criterion = ConsistencyLoss(weight=opt.lambda_consistency) if opt.use_consistency_loss else None
 
     # EMA
     ema = EMA(model, decay=opt.ema_decay) if opt.ema else None
@@ -525,10 +560,12 @@ def main():
     patience_counter = 0
     history = {'train_loss': [], 'val_psnr': [], 'lr': []}
 
-    print('==> Enhanced training started (sharper contours)')
-    print(f'Mixed Precision: {opt.mixed_precision}, EMA: {opt.ema}, '
-          f'Scheduler: {opt.scheduler}, lambda_grad: {opt.lambda_grad}, '
-          f'lambda_ssim: {opt.lambda_ssim}, layer: {opt.layer}')
+    print('==> Enhanced training started')
+    print(f'Adapter Type: {opt.adapter_type}, Hidden: {opt.adapter_hidden}')
+    print(f'Mixed Precision: {opt.mixed_precision}, EMA: {opt.ema}')
+    print(f'Scheduler: {opt.scheduler}, lambda_grad: {opt.lambda_grad}')
+    print(f'lambda_ssim: {opt.lambda_ssim}, lambda_consistency: {opt.lambda_consistency}')
+    print(f'Use Consistency Loss: {opt.use_consistency_loss}, Layer: {opt.layer}')
 
     for epoch in range(start_epoch, opt.n_epoch + 1):
         model.train()
@@ -543,22 +580,33 @@ def main():
 
         pbar = tqdm(train_loader, desc=f'Epoch {epoch}/{opt.n_epoch}')
         for i, (clean, noisy) in enumerate(pbar, start=1):
-            clean = clean.to(device)   # [B,1,H,W]
-            noisy = noisy.to(device)   # [B,1,H,W]
+            clean = clean.to(device)
+            noisy = noisy.to(device)
 
             optimizer.zero_grad()
 
+            # ==================== 개선: Consistency Loss 지원 ====================
             if scaler is not None:
                 with torch.cuda.amp.autocast():
-                    pred = model(noisy)
+                    # Consistency loss 사용 시 base_out도 함께 가져오기
+                    if consistency_criterion is not None:
+                        pred, base_out = model.module.forward_with_base(noisy) if opt.parallel else model.forward_with_base(noisy)
+                    else:
+                        pred = model(noisy)
+                        base_out = None
+                    
                     loss_recon = recon_criterion(pred, clean)
                     loss_grad = gradient_loss(pred, clean)
-
                     loss = loss_recon + opt.lambda_grad * loss_grad
 
                     if ssim_criterion is not None:
                         loss_ssim = ssim_criterion(pred, clean)
                         loss = loss + opt.lambda_ssim * loss_ssim
+                    
+                    # Consistency loss 추가
+                    if consistency_criterion is not None and base_out is not None:
+                        loss_cons = consistency_criterion(pred, base_out, clean)
+                        loss = loss + loss_cons
 
                 scaler.scale(loss).backward()
 
@@ -569,15 +617,25 @@ def main():
                 scaler.step(optimizer)
                 scaler.update()
             else:
-                pred = model(noisy)
+                # Consistency loss 사용 시 base_out도 함께 가져오기
+                if consistency_criterion is not None:
+                    pred, base_out = model.module.forward_with_base(noisy) if opt.parallel else model.forward_with_base(noisy)
+                else:
+                    pred = model(noisy)
+                    base_out = None
+                
                 loss_recon = recon_criterion(pred, clean)
                 loss_grad = gradient_loss(pred, clean)
-
                 loss = loss_recon + opt.lambda_grad * loss_grad
 
                 if ssim_criterion is not None:
                     loss_ssim = ssim_criterion(pred, clean)
                     loss = loss + opt.lambda_ssim * loss_ssim
+                
+                # Consistency loss 추가
+                if consistency_criterion is not None and base_out is not None:
+                    loss_cons = consistency_criterion(pred, base_out, clean)
+                    loss = loss + loss_cons
 
                 loss.backward()
 
@@ -617,8 +675,8 @@ def main():
                     noisy_im = noisy_uint8.astype(np.float32) / 255.0
                     noisy_tensor = torch.from_numpy(noisy_im).unsqueeze(0).unsqueeze(0).to(device)
 
-                    pred = model(noisy_tensor)  # [1,1,H,W]
-                    pred_gray = pred.squeeze(0).squeeze(0).cpu().numpy()  # [H, W]
+                    pred = model(noisy_tensor)
+                    pred_gray = pred.squeeze(0).squeeze(0).cpu().numpy()
 
                     pred255 = np.clip(pred_gray * 255.0 + 0.5, 0, 255).astype(np.uint8)
 

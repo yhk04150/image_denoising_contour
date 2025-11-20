@@ -8,8 +8,8 @@
 PYTHON=python
 
 # 데이터 경로 (clean / noise 각각 폴더)
-CLEAN_DATA_DIR="/data1/home/yhk04150/hynix/image_denoising/data/images/25kv"
-NOISE_DATA_DIR="/data1/home/yhk04150/hynix/image_denoising/data/images/15kv"
+CLEAN_DATA_DIR="/data1/home/yhk04150/hynix/image_denoising/dataset/m1/syn/clean"
+NOISE_DATA_DIR="/data1/home/yhk04150/hynix/image_denoising/dataset/m1/syn/noise"
 
 # A-domain에서 미리 학습해둔 베이스 모델 weight (.pth)
 PRETRAINED_CKPT="/data1/home/yhk04150/hynix/image_denoising/results/UNetImproved/2025-09-02-12-28/epoch_model_009.pth"
