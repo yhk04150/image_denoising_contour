@@ -303,49 +303,137 @@ class DynamicAdapter(nn.Module):
         return base_out + delta
 
 
-# ========================================
-# DenoiserWithAdapter 개선
-# ========================================
+# # ========================================
+# # DenoiserWithAdapter 개선
+# # ========================================
 
+# class DenoiserWithAdapter(nn.Module):
+#     """
+#     개선된 Wrapper:
+#     - adapter_type으로 다양한 adapter 선택 가능
+#     - base_out을 중간 feature로 활용하는 옵션 추가
+#     """
+#     def __init__(
+#         self,
+#         base_model: nn.Module,
+#         in_channels: int = 1,
+#         hidden_channels: int = 16,
+#         freeze_base: bool = True,
+#         use_no_grad_for_base: bool = True,
+#         adapter_type: str = 'attention',  # 'basic', 'multiscale', 'attention', 'hierarchical', 'dynamic'
+#     ):
+#         super().__init__()
+#         self.base = base_model
+#         self.in_channels = in_channels
+#         self.freeze_base = freeze_base
+#         self.use_no_grad_for_base = use_no_grad_for_base
+
+#         if freeze_base:
+#             for p in self.base.parameters():
+#                 p.requires_grad = False
+
+#         # Adapter 선택
+#         adapter_dict = {
+#             'basic': OutputAdapter,
+#             'multiscale': MultiScaleAdapter,
+#             'attention': AttentionAdapter,
+#             'hierarchical': HierarchicalAdapter,
+#             'dynamic': DynamicAdapter,
+#         }
+        
+#         adapter_class = adapter_dict.get(adapter_type, AttentionAdapter)
+#         self.adapter = adapter_class(
+#             in_channels=in_channels,
+#             hidden_channels=hidden_channels
+#         )
+
+#     def forward(self, x: torch.Tensor) -> torch.Tensor:
+#         if self.use_no_grad_for_base:
+#             with torch.no_grad():
+#                 base_out = self.base(x)
+#         else:
+#             base_out = self.base(x)
+        
+#         out = self.adapter(x, base_out)
+#         return out
+
+# ==================== StructurePreservingAdapter ====================
+class StructurePreservingAdapter(nn.Module):
+    def __init__(self, in_channels: int = 1, hidden_channels: int = 48):
+        super().__init__()
+        hc = hidden_channels
+        
+        self.diff_conv = nn.Sequential(
+            nn.Conv2d(in_channels * 2, hc, 3, padding=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hc, hc, 3, padding=1),
+            nn.ReLU(inplace=True),
+        )
+        
+        self.gate = nn.Sequential(
+            nn.Conv2d(hc, hc // 4, 1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hc // 4, in_channels, 1),
+            nn.Sigmoid()
+        )
+        
+        self.residual = nn.Sequential(
+            nn.Conv2d(hc, hc, 3, padding=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hc, in_channels, 3, padding=1),
+        )
+        
+        # 잔차 작게 초기화 (항등에 가깝게)
+        for m in self.residual.modules():
+            if isinstance(m, nn.Conv2d):
+                nn.init.xavier_uniform_(m.weight, gain=0.02)
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
+
+    def forward(self, noisy: torch.Tensor, base_out: torch.Tensor) -> torch.Tensor:
+        x = torch.cat([noisy, base_out], dim=1)
+        feat = self.diff_conv(x)
+        gate = self.gate(feat)
+        delta = self.residual(feat)
+        return base_out + gate * delta
+
+
+# ==================== 기타 어댑터들 (간략히) ====================
+class OutputAdapter(nn.Module):
+    def __init__(self, in_channels=1, hidden_channels=16):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Conv2d(2*in_channels, hidden_channels, 3, padding=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hidden_channels, hidden_channels, 3, padding=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hidden_channels, in_channels, 3, padding=1),
+        )
+    def forward(self, noisy, base_out):
+        return base_out + self.net(torch.cat([noisy, base_out], 1))
+
+
+# ==================== 핵심: DenoiserWithAdapter (forward_with_base 추가!) ====================
 class DenoiserWithAdapter(nn.Module):
-    """
-    개선된 Wrapper:
-    - adapter_type으로 다양한 adapter 선택 가능
-    - base_out을 중간 feature로 활용하는 옵션 추가
-    """
-    def __init__(
-        self,
-        base_model: nn.Module,
-        in_channels: int = 1,
-        hidden_channels: int = 16,
-        freeze_base: bool = True,
-        use_no_grad_for_base: bool = True,
-        adapter_type: str = 'attention',  # 'basic', 'multiscale', 'attention', 'hierarchical', 'dynamic'
-    ):
+    def __init__(self, base_model, in_channels=1, hidden_channels=48,
+                 freeze_base=True, use_no_grad_for_base=True, adapter_type='preserve'):
         super().__init__()
         self.base = base_model
         self.in_channels = in_channels
-        self.freeze_base = freeze_base
         self.use_no_grad_for_base = use_no_grad_for_base
 
         if freeze_base:
             for p in self.base.parameters():
                 p.requires_grad = False
 
-        # Adapter 선택
+        # 어댑터 선택
         adapter_dict = {
             'basic': OutputAdapter,
-            'multiscale': MultiScaleAdapter,
-            'attention': AttentionAdapter,
-            'hierarchical': HierarchicalAdapter,
-            'dynamic': DynamicAdapter,
+            'preserve': StructurePreservingAdapter,
+            # 다른 어댑터들도 필요하면 추가
         }
-        
-        adapter_class = adapter_dict.get(adapter_type, AttentionAdapter)
-        self.adapter = adapter_class(
-            in_channels=in_channels,
-            hidden_channels=hidden_channels
-        )
+        adapter_cls = adapter_dict.get(adapter_type.lower(), StructurePreservingAdapter)
+        self.adapter = adapter_cls(in_channels=in_channels, hidden_channels=hidden_channels)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.use_no_grad_for_base:
@@ -353,11 +441,18 @@ class DenoiserWithAdapter(nn.Module):
                 base_out = self.base(x)
         else:
             base_out = self.base(x)
-        
-        out = self.adapter(x, base_out)
-        return out
+        return self.adapter(x, base_out)
 
+    # 핵심 추가: consistency loss 쓸 때 base_out도 같이 반환
+    def forward_with_base(self, x: torch.Tensor):
 
+        if self.use_no_grad_for_base:
+            with torch.no_grad():
+                base_out = self.base(x)
+        else:
+            base_out = self.base(x)
+        pred = self.adapter(x, base_out)
+        return pred, base_out
 # ========================================
 # 개선된 Loss 설계
 # ========================================
@@ -473,6 +568,61 @@ class FeatureMatchingLoss(nn.Module):
                 loss += F.mse_loss(pred_features[name], target_features[name])
         
         return self.weight * loss / len(self.layer_names)
+
+
+class StructurePreservingAdapter(nn.Module):
+    """
+    GT 구조를 최대한 보존하면서 domain-specific artifact만 제거하는 adapter
+    핵심 아이디어:
+      1. Residual은 기본적으로 0에 가깝게 (Identity bias)
+      2. Gate (0~1) 로 residual을 얼마나 적용할지 pixel-wise 제어
+      3. Gate는 [noisy - base_out] 차이에만 반응 → 이미 깨끗한 영역은 gate ≈ 0
+    """
+    def __init__(self, in_channels: int = 1, hidden_channels: int = 32):
+        super().__init__()
+        
+        # 1) Difference-aware feature extractor
+        self.diff_conv = nn.Sequential(
+            nn.Conv2d(in_channels * 2, hidden_channels, 3, padding=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hidden_channels, hidden_channels, 3, padding=1),
+            nn.ReLU(inplace=True),
+        )
+        
+        # 2) Gate branch (0~1) → 얼마나 residual을 더할지
+        self.gate = nn.Sequential(
+            nn.Conv2d(hidden_channels, hidden_channels // 4, 1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hidden_channels // 4, in_channels, 1),
+            nn.Sigmoid()  # 핵심: 0에 가까운 게 기본
+        )
+        
+        # 3) Residual branch (작게 초기화)
+        self.residual = nn.Sequential(
+            nn.Conv2d(hidden_channels, hidden_channels, 3, padding=1),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(hidden_channels, in_channels, 3, padding=1),
+        )
+        
+        # Residual branch를 작게 초기화 (항등에 가깝게)
+        for m in self.residual.modules():
+            if isinstance(m, nn.Conv2d):
+                nn.init.xavier_uniform_(m.weight, gain=0.01)
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
+
+    def forward(self, noisy: torch.Tensor, base_out: torch.Tensor) -> torch.Tensor:
+        x = torch.cat([noisy, base_out], dim=1)
+        
+        feat = self.diff_conv(x)
+        
+        gate = self.gate(feat)          # [B, C, H, W], 값이 0~1 (대부분 0에 가까움)
+        delta = self.residual(feat)     # 작게 학습됨
+        
+        gated_delta = gate * delta      # 깨끗한 영역은 거의 0
+        
+        return base_out + gated_delta
+
 
 
 class CombinedLoss(nn.Module):
@@ -597,6 +747,7 @@ if __name__ == '__main__':
         'attention': AttentionAdapter(in_channels, hidden_channels),
         'hierarchical': HierarchicalAdapter(in_channels, hidden_channels),
         'dynamic': DynamicAdapter(in_channels, hidden_channels, num_experts=4),
+        'preserve': StructurePreservingAdapter(in_channels, hidden_channels),
     }
     
     noisy = torch.randn(2, 1, 64, 64)

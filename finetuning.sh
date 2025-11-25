@@ -23,6 +23,13 @@ LOG_NAME="UNetImproved_adapter_ft"
 # 사용할 GPU (여러 개면 "0,1" 이런 식으로)
 GPU_DEVICES="4"
 
+
+ADAPTER_TYPE="preserve"       # ← 필수! attention → preserve
+ADAPTER_HIDDEN=48             # ← 32 or 48 강력 추천 (16은 너무 약함)
+LAMBDA_CONSISTENCY=0.2        # ← GT 구조 보존에 가장 중요!
+USE_CONSISTENCY_LOSS=true     # ← 이 플래그 안 넣으면 consistency loss 안 켜짐
+
+
 ##############################
 # 학습 하이퍼파라미터
 ##############################

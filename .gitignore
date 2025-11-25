@@ -15,3 +15,4 @@ resize_images2
 logs
 *.txt
 dataset
+eval_results

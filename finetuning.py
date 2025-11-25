@@ -102,8 +102,8 @@ def parse_args():
                         help="Layer filter: all / L / U (case-insensitive).")
     
     # ==================== 개선된 Adapter 옵션 ====================
-    parser.add_argument('--adapter_type', type=str, default='attention',
-                        choices=['basic', 'improved', 'multiscale', 'attention', 'hierarchical', 'dynamic'],
+    parser.add_argument('--adapter_type', type=str, default='preserve',
+                        choices=['basic', 'improved', 'preserve','multiscale', 'attention', 'hierarchical', 'dynamic'],
                         help='Adapter architecture type')
     parser.add_argument('--lambda_consistency', type=float, default=0.2,
                         help='Weight for consistency loss (base_out preservation)')
@@ -511,7 +511,7 @@ def main():
         use_no_grad_for_base=True,
         adapter_type=opt.adapter_type  # ← 추가!
     )
-    
+    print(opt.adapter_type)
     if opt.parallel:
         model = nn.DataParallel(model)
     model = model.to(device)
